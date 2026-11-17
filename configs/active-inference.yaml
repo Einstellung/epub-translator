@@ -18,7 +18,10 @@ max_group_tokens: 2600
 # ── 术语表（保证全书术语一致）──────────────────────────
 glossary:
   enabled: true
-  auto_generate: true
+  # 术语表已人工修正（AIF/Active Inference 统一为「主动推断」等，原始自动生成版
+  # 见 logs/glossary.orig.tsv），固定用这份，关掉自动生成以免被覆盖。
+  path: "output/Fundamentals of Active Inference Principles, Algorithms, and Applications of the Free Energy Principle for Engineers.glossary.tsv"
+  auto_generate: false
   min_freq: 2
 
 # ── 排除章节 ──────────────────────────────────────────

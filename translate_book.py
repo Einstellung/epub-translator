@@ -27,6 +27,7 @@ from tqdm import tqdm
 import front_matter as front_matter_mod
 import glossary as glossary_mod
 import mask_code as mask_code_mod
+import mask_img as mask_img_mod
 import mask_math as mask_math_mod
 import mask_table as mask_table_mod
 from main import (
@@ -47,6 +48,8 @@ DEFAULTS = {
     "mask_math": True,
     "mask_code": True,
     "mask_table": True,
+    "mask_img": True,
+    "drop_identical_copies": True,
     "skip_front_matter": True,
     "front_matter_keep_ids": [],
     "exclude_spine_ids": [],
@@ -165,6 +168,60 @@ def restore_spine(target: Path, source: Path, exclude_ids: list[str]) -> list[st
     return restored
 
 
+# A leaf block immediately followed by a byte-identical copy of itself.
+# Same tag, same attributes, same content: this is what append-block produces
+# when the "translation" of a block is the block itself — an abbreviation
+# column (`<p>1D</p>`), a symbol, a bare number — and it reads as "1D 1D".
+_IDENTICAL_COPY_RE = re.compile(
+    r"(<(p|h[1-6]|li|dt|dd|div|blockquote|figcaption|caption)\b[^>]*>"
+    r"(?:(?!<\2\b|</\2\s*>).)*</\2\s*>)(\s*)\1",
+    re.S | re.I,
+)
+
+
+def drop_identical_copies(target: Path, source: Path) -> int:
+    """Remove appended "translations" that are identical to their source block.
+
+    Only pairs that do NOT already occur in the same document of `source` are
+    touched, so a book that genuinely repeats a paragraph keeps it. Returns the
+    number of copies removed. The archive is rewritten only if something changed.
+    """
+    with zipfile.ZipFile(source) as z:
+        src_docs = {n: z.read(n).decode("utf-8", "replace")
+                    for n in z.namelist() if n.endswith((".xhtml", ".html", ".htm"))}
+    removed = 0
+    changed: dict[str, bytes] = {}
+    with zipfile.ZipFile(target) as z:
+        for name in z.namelist():
+            if name not in src_docs:
+                continue
+            html = z.read(name).decode("utf-8")
+            src = src_docs[name]
+
+            def repl(m: re.Match) -> str:
+                nonlocal removed
+                if m.group(0) in src:
+                    return m.group(0)
+                removed += 1
+                return m.group(1) + m.group(3)
+
+            new = _IDENTICAL_COPY_RE.sub(repl, html)
+            if new != html:
+                changed[name] = new.encode("utf-8")
+    if not changed:
+        return 0
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    with zipfile.ZipFile(target) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        if "mimetype" in zin.namelist():
+            zout.writestr("mimetype", zin.read("mimetype"), compress_type=zipfile.ZIP_STORED)
+        for item in zin.infolist():
+            if item.filename == "mimetype":
+                continue
+            zout.writestr(item, changed.get(item.filename) or zin.read(item.filename))
+    tmp.replace(target)
+    return removed
+
+
 def ensure_glossary(cfg: dict, source: Path) -> Path | None:
     g = cfg["glossary"]
     if not g.get("enabled"):
@@ -275,7 +332,7 @@ def main() -> None:
     #               A table is therefore kept entirely in the source language;
     #               its caption (`Table 3-1. …`) lives OUTSIDE the <table> and is
     #               still translated like any other block.
-    #     ORDER: mask math -> code -> table; restore in the REVERSE order
+    #     ORDER: mask math -> code -> table (-> img, below); restore in the REVERSE order
     #     (LIFO, see step 4). The three placeholder alphabets are mutually inert
     #     (a MATHPLACEHOLDER/CODEPLACEHOLDER sentinel contains no markup at all,
     #     an empty <pre data-codemask>/<table data-tablemask> contains no <math>),
@@ -318,10 +375,27 @@ def main() -> None:
             translate_source = masked
         else:
             table_mapping = {}
+    #     img   - runs LAST. epub_translator rebuilds the translated copy of a
+    #             block from its text segments and drops every text-less <img>,
+    #             so inline formula images vanish from the translation. Inline
+    #             images become IMGPLACEHOLDERnnnnnX text sentinels that travel
+    #             with the sentence; display images (alone in their block) are
+    #             left alone. Last so that images inside tables are already
+    #             hidden in a table placeholder; restored FIRST (LIFO).
+    img_mapping: dict[int, str] = {}
+    img_groups: dict[int, int] = {}
+    if cfg.get("mask_img", True):
+        Path(cache_path).mkdir(parents=True, exist_ok=True)
+        masked = Path(cache_path) / f"{source.stem}.masked-img.epub"
+        img_mapping, img_groups = mask_img_mod.mask_epub(translate_source, masked)
+        print(f"img: masked {len(img_mapping)} inline <img> element(s) "
+              f"in {len(set(img_groups.values()))} block(s) before translation")
+        if img_mapping:
+            translate_source = masked
 
     # translate into a temp file when anything has to be restored into `output`
     translate_target = output
-    if math_mapping or code_mapping or table_mapping:
+    if math_mapping or code_mapping or table_mapping or img_mapping:
         translate_target = Path(cache_path) / f"{source.stem}.translated.epub"
 
     # 3. translate with a live progress bar
@@ -351,7 +425,7 @@ def main() -> None:
     bar.update(max(0.0, 100 - last))
     bar.close()
 
-    # 4. RESTORE, in the reverse order of masking (table first, then code, then
+    # 4. RESTORE, in the reverse order of masking (img first, then table, then code, then
     #    math — see step 2b). Restoring a table puts back markup that may still
     #    hold code and math placeholders, and restoring a <pre> puts back markup
     #    that may still hold math sentinels; going the other way round would
@@ -360,6 +434,15 @@ def main() -> None:
     #    the source block and appends its translation, so an inline placeholder
     #    shows up at least twice and restoring only the first would lose the
     #    code/formula from the translated half of the book.
+    current = translate_target
+    if img_mapping:
+        stages_left = bool(table_mapping or code_mapping or math_mapping)
+        dest = Path(cache_path) / f"{source.stem}.restored-img.epub" if stages_left else output
+        img_report = mask_img_mod.restore_epub(current, dest, img_mapping, img_groups)
+        for line in img_report.lines():
+            print(line)
+        current = dest
+
     stages = []
     if table_mapping:
         stages.append(("table", mask_table_mod.restore_epub, table_mapping))
@@ -368,7 +451,6 @@ def main() -> None:
     if math_mapping:
         stages.append(("math", mask_math_mod.restore_epub, math_mapping))
 
-    current = translate_target
     for i, (name, restore_epub, mapping) in enumerate(stages):
         is_last = i == len(stages) - 1
         dest = output if is_last else Path(cache_path) / f"{source.stem}.restored-{name}.epub"
@@ -380,6 +462,12 @@ def main() -> None:
         if restored < len(mapping):
             print(f"  WARNING: {len(mapping) - restored} {name} placeholder(s) never came back")
         current = dest
+
+    # 4b. A block whose "translation" is itself (abbreviation column, bare
+    #     symbol) was appended verbatim and reads as "1D 1D"; drop the copy.
+    if cfg.get("drop_identical_copies", True):
+        n = drop_identical_copies(output, source)
+        print(f"identical copies: dropped {n} untranslated duplicate block(s)")
 
     # 5. RESTORE spine: excluded docs were dropped from the spine only to keep
     #    them out of translation; put them back so they stay in the reading order
