@@ -612,6 +612,34 @@ depth-counting element scanner — lives in `mask_common.py`. Round-tripping the
 reference book through all three maskers without an LLM (844 `<pre>`/`<code>`
 elements + 4 `<table>`s) reproduces every source XHTML document byte-identically.
 
+### Inline images (formula pictures) survive translation
+
+Fourth masker (`mask_img.py`, on by default). Publisher EPUBs often typeset
+inline math as tiny `<img>`s inside running text. The translator rebuilds the
+translated copy of a block from its text segments and simply drops a text-less
+`<img>` — *Fundamentals of Active Inference* lost every one of its ~1000 inline
+formula images from the Chinese half ("似然的分类分布由参数化").
+
+Every `<img>` whose block also carries letters is swapped for a text sentinel
+`IMGPLACEHOLDER00001X` that travels with the sentence; afterwards every
+occurrence is replaced by the original tag, attributes and all. An image alone
+in its block (a figure, a display equation, `<img/> (2.3)`) is left alone —
+masking it would make the translator duplicate the figure.
+
+Before restoring, each masked paragraph is audited: in the translated copy
+(the next sibling with the same tag that holds CJK text) each of its sentinels
+must occur exactly once. A sentinel the LLM dropped is re-inserted next to its
+neighbour, a duplicate is removed, one that wandered into another paragraph is
+moved back; all of it is counted and printed (`LLM repairs: ...`). Masking runs
+**after** tables (images inside a table never reach this module) and restoring
+runs **first**. Set `mask_img: false` to opt out.
+
+A related clean-up, `drop_identical_copies` (on by default): a block whose
+"translation" is the block itself — an abbreviation column `<p>1D</p>`, an
+end-of-example `■` — used to be appended verbatim and read as "1D 1D". Such a
+byte-identical copy right after its original is removed unless the source
+itself has that pair.
+
 
 
 ## Bilingual layout pass (`fix_layout.py`)
