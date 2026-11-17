@@ -24,7 +24,16 @@ glossary:
 # ── 排除章节 ──────────────────────────────────────────
 # 参考文献和索引翻译价值低（纯文献列表/术语页码），排除。
 # Glossary(术语定义)保留翻译。附录 B/C/D(数学基础)保留。
+# 本书是 Calibre 拆分版，OPF <guide> 只有 cover 和 text(->Preface)，front_matter.py
+# 认不出书名页/版权页/题献页；Contents 9757 字超过 6000 字的目录阈值，
+# List of Figures/Tables 是图表标题清单。这些都手动排除（2026-11-17 核对 spine）。
 exclude_spine_ids:
+  - id2180   # 书名页 (half title)
+  - id2181   # 版权页 (copyright)
+  - id2182   # 题献页 (dedication)
+  - id21833  # Contents
+  - id21832  # List of Figures
+  - id21831  # List of Tables
   - id2216   # References
   - id2217   # Index
 
