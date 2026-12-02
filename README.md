@@ -277,6 +277,127 @@ it left off. Generate or inspect a glossary on its own with:
 uv run python glossary.py "input/My Book.epub" --min-freq 2
 ```
 
+## Agent translation: parallel codex jobs instead of an API
+
+`translate_book.py` sends every paragraph to an API model. `agent_translate.py`
+is the alternative that calls no API: it cuts the book into chunks, and one
+agent session per chunk translates it and writes a JSONL file. Use it when you
+want a stronger model than the API offers and don't want to pay per token.
+The usage comes out of a Codex subscription instead, through the
+`codex-dispatch` MCP server (model `sol`, i.e. gpt-6.2-sol). The price is that
+you lose the library's per-paragraph validation and retries; `check` is the
+safety net, and chunks it rejects go back to an agent for a redo.
+
+The pipeline masks math, code, tables and inline images exactly like `translate_book.py`, so
+the translators see `MATHPLACEHOLDER0345X`-style sentinels, never LaTeX. It
+ends in the same restore and [layout pass](#bilingual-layout-pass-fix_layoutpy),
+and the result is an `append-block` bilingual EPUB.
+
+```bash
+# 1. Mask the book and cut it into chunks (run dir is created if missing).
+uv run python agent_translate.py prepare input/book.epub runs/book
+#    --chunk-words 2000 (default) sets the target chunk size;
+#    --exclude references ... lists spine ids to leave untranslated.
+
+# 2. One agent reads the whole book and writes glossary.tsv + style.md (any dir you like).
+# 3. Submit one translator job per chunk, all at once (brief below).
+
+# 4. Validate. Chunks with errors go back to a translator; warnings are advisory.
+uv run python agent_translate.py check runs/book --all     # or: check runs/book 07
+
+# 5. Fill the translations back into the EPUB.
+uv run python agent_translate.py assemble runs/book output/book.zh-bilingual.epub
+
+# 6. Same CJK typography pass as every other route.
+uv run python polish_cjk.py output/book.zh-bilingual.epub out.epub
+```
+
+Step 2 is a single agent job: it reads the whole book (the chunks and their
+`context.txt` files) and writes `glossary.tsv` (columns `english`, `chinese`,
+`freq`, `confidence`, `alternatives`, `note`, `context`) and `style.md`, so that 28 parallel translators agree on terminology.
+Step 3 uses the translator brief template
+[`templates/agent_translate_brief.md`](templates/agent_translate_brief.md):
+fill in its placeholders (`{{BOOK_TITLE}}`, `{{RUN_DIR}}`, `{{AUDIENCE}}`, ...),
+save it next to the run, and submit one job per chunk whose only instruction is
+"translate chunk NN following the brief". The brief tells each translator to
+run `check` on its own chunk before it finishes.
+
+### Run directory and data format
+
+`prepare` writes everything under the run dir:
+
+| Path | Content |
+|---|---|
+| `masked.epub`, `mappings.json` | the masked book and the placeholder table that `assemble` restores from |
+| `manifest.json` | chunk list: number, spine document, ID range, block and word counts |
+| `chunks/NN.jsonl` | source, one `{"id": "...", "html": "..."}` per block, in document order |
+| `chunks/NN.context.txt` | plain text of the whole chapter around the chunk, for reference only |
+| `out/NN.jsonl` | the translator's output, one `{"id": "...", "zh": "..."}` per source row |
+
+Chunks break at `h2`/`h3` boundaries, so a chunk is one or a few whole sections
+of about 1200 to 2800 words. A block is one paragraph, heading, list item or
+caption. Inline markup is compacted into short pseudo-tags the translator
+must keep around the corresponding Chinese: `<i>` (italic, emphasis), `<b>`,
+`<a n="3">` (links; the number lets `assemble` match each tag to the
+original element and restore its attributes such as `href`), `<sup>`, `<sub>`, `<code>`, `<br/>` and a few more. Formulas, code and
+images are the sentinel strings and must survive verbatim; they may move to
+fit Chinese word order. Blocks that are half a sentence cut by a display
+formula stay separate blocks, so the translation is a half sentence too.
+
+`check` errors (exit code 1): bad JSON, IDs missing from or extra to the source,
+a blank translation, a translation without Han characters, an invalid XML
+fragment, or a sentinel or pseudo-tag multiset that differs from the source.
+Warnings (exit code 0): unchanged text, a long English passage, and an unusual
+length ratio. `assemble` then reports how many blocks it filled and which
+IDs are missing.
+
+### Terminology policy
+
+When unsure, keep the English. A reader who can read the English term prefers
+it to a doubtful translation, so the brief tells translators not to force a
+translation and not to add a Chinese gloss in brackets. Every glossary entry
+whose confidence is not `high` stays English, and terms absent from the
+glossary are translated only if a standard, unambiguous Chinese rendering
+exists. Decisions the user makes after reading the glossary (for example "keep
+`score` in English", "use the common Chinese names for Markov, Bayes and
+Jacobian terms") go into the brief's "decisions" section, which overrides the
+glossary and the style guide.
+
+### A measured run
+
+arXiv 2605.29713v2, *The Little Book of Generative AI Foundations*, about
+52,000 words (see [arXiv HTML to EPUB](#arxiv-papers-html--epub-no-ocr)):
+
+- `prepare` cut it into 28 chunks and 2066 blocks, 1200 to 2800 words each.
+- All 28 jobs were submitted at once. The last one finished 7.5 minutes after
+  submission; a single chunk took 1 to 7.5 minutes. No 429 appears in the logs.
+- `check --all`: 0 errors and 89 warnings, every one of them the length-ratio
+  warning for Chinese that came out shorter than the English.
+- `assemble`: 0 missing blocks; all 2189 formulas restored (3426 occurrences in
+  the finished book, because translations repeat inline formulas); all 28 text
+  boxes carry a translation; no duplicate IDs.
+- Each chunk's session used about 0.9 to 1.2 M tokens, mostly cached input. The
+  whole book cost about 2 % of the weekly Codex allowance (prolite plan, weekly
+  window).
+
+### Concurrency
+
+`codex-dispatch` itself does not cap how many jobs run at once. OpenAI's
+documentation gives no concurrency limit either; it says Pro has no 5-hour
+window and a weekly allowance instead. In a test, 20 minimal jobs submitted
+together all succeeded with no 429. In practice, submit every chunk together
+and watch the weekly allowance rather than the job count.
+
+### Gotchas
+
+- Don't `uv run` in a fresh git worktree: it builds the whole torch/vllm
+  environment from scratch. Call the main checkout's `.venv/bin/python`
+  directly; the brief's `check` command does the same.
+- Inside the codex sandbox the shared `.git` of a worktree is read-only. If an
+  agent changes code, have it hand back a `git bundle` and fetch from that
+  instead of committing in place. Translator jobs only write `out/NN.jsonl`
+  and don't hit this.
+
 ## arXiv papers: HTML → EPUB (no OCR)
 
 Use this route when arXiv offers an HTML version of the paper or book. arXiv
