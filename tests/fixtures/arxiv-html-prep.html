@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<h:html xmlns:h="http://www.w3.org/1999/xhtml"
+        xmlns:m="http://www.w3.org/1998/Math/MathML"
+        xmlns:s="http://www.w3.org/2000/svg" lang="en">
+  <h:head><h:title>arXiv Site</h:title></h:head>
+  <h:body>
+    <h:header>
+      <s:svg height="20" width="20"><s:path d="M 0 0 L 20 20"/></s:svg>
+      <h:nav>Navigation <m:math id="shell-formula"><m:mi>n</m:mi></m:math></h:nav>
+    </h:header>
+    <h:article class="ltx_document">
+      <h:h1 class="ltx_title ltx_title_document">The Gen<h:em>erative</h:em> Book</h:h1>
+      <h:div class="ltx_authors">
+        <h:span class="ltx_personname">Ada Example</h:span>
+        <h:span class="ltx_personname">Émile Example</h:span>
+      </h:div>
+      <h:section class="ltx_chapter" id="chapter">
+        <h:h2>Chapter 1</h:h2>
+        <h:section class="ltx_section" id="section">
+          <h:h3>Introduction</h:h3>
+          <h:p>Regular text with
+            <m:math id="regular-formula" display="inline"><m:semantics>
+              <m:mfrac><m:mi>x</m:mi><m:mn>2</m:mn></m:mfrac>
+              <m:annotation encoding="application/x-tex">\frac{x}{2}</m:annotation>
+              <m:annotation-xml encoding="application/xhtml+xml"><h:span>A half of x</h:span></m:annotation-xml>
+            </m:semantics></m:math>.
+            <s:svg id="small-icon" width="10" height="12"><s:path d="M 0 0 L 10 12"/></s:svg> Text after the icon.
+          </h:p>
+          <h:div class="ltx_para">
+            <h:span class="ltx_inline-block"><s:svg id="prose-box" width="480" height="110">
+              <s:g><s:foreignObject width="460" height="24">
+                <h:div><h:p id="box-heading"><h:em>Why</h:em> study
+                  <m:math id="title-formula"><m:mi>x</m:mi></m:math>?
+                </h:p></h:div>
+              </s:foreignObject></s:g>
+              <s:g><s:foreignObject width="460" height="86">
+                <h:span class="ltx_foreignobject_container"><h:span class="ltx_foreignobject_content">
+                  <h:span class="ltx_minipage" id="box-body">
+                    <h:p id="box-paragraph">A box paragraph with <h:a href="#bibliography">a reference</h:a>.</h:p>
+                    <h:ul><h:li>One item</h:li><h:li>Another item</h:li></h:ul>
+                    <h:span class="ltx_p" id="box-latexml-paragraph">An equation follows.</h:span>
+                    <h:span class="ltx_equation"><math xmlns="http://www.w3.org/1998/Math/MathML"
+                      id="box-formula" display="block"><semantics><msup><mi>x</mi><mn>2</mn></msup>
+                        <annotation encoding="application/x-tex">x^2</annotation></semantics></math></h:span>
+                  </h:span>
+                </h:span></h:span>
+              </s:foreignObject></s:g>
+            </s:svg></h:span>
+          </h:div>
+          <h:figure id="concept-map">
+            <s:svg id="diagram" width="200" height="140" viewBox="0 0 200 140">
+              <s:title>Concept map</s:title>
+              <s:rect width="200" height="140" fill="lightyellow"/>
+              <s:foreignObject x="12" y="14" width="90" height="25"><h:span>First</h:span></s:foreignObject>
+              <s:foreignObject x="100" y="14" width="90" height="25"><h:span>Second</h:span></s:foreignObject>
+              <s:foreignObject x="12" y="44" width="90" height="25"><h:span>Third</h:span></s:foreignObject>
+              <s:foreignObject x="100" y="44" width="90" height="25"><h:span>Fourth</h:span></s:foreignObject>
+              <s:foreignObject x="12" y="74" width="90" height="25"><h:span>Fifth</h:span></s:foreignObject>
+              <s:foreignObject x="100" y="74" width="90" height="55">
+                <h:span><m:math id="diagram-formula"><m:mfrac><m:mi>a</m:mi><m:mi>b</m:mi></m:mfrac></m:math></h:span>
+              </s:foreignObject>
+            </s:svg>
+            <h:figcaption>A diagram caption.</h:figcaption>
+          </h:figure>
+          <h:figure id="two-label-figure">
+            <s:svg width="200" height="80" viewBox="0 0 200 80">
+              <s:foreignObject width="40" height="40"><h:p>Left node</h:p></s:foreignObject>
+              <s:foreignObject x="160" y="40" width="40" height="40"><h:p>Right node</h:p></s:foreignObject>
+            </s:svg>
+            <h:figcaption>A second diagram.</h:figcaption>
+          </h:figure>
+          <h:figure id="external-figure">
+            <h:object type="image/svg+xml" data="arxiv-html-figure.svg" id="external-object">External diagram</h:object>
+            <h:img src="arxiv-html-figure.svg" alt="Same image as a regular img"/>
+            <h:img src="missing.png" alt="Unavailable image"/>
+            <h:img src="data:image/gif;base64,R0lGODlhAQABAIAAAAUEBA==" srcset="missing.png 2x" alt="Embedded image"/>
+            <h:figcaption>External image caption.</h:figcaption>
+          </h:figure>
+        </h:section>
+      </h:section>
+      <h:section class="ltx_bibliography" id="bibliography"><h:h2>References</h:h2><h:p>Example citation.</h:p></h:section>
+    </h:article>
+    <h:footer>Instructions for reporting errors <h:button>Report issue</h:button></h:footer>
+  </h:body>
+</h:html>
