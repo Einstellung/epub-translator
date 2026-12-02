@@ -18,6 +18,7 @@ import re
 import shutil
 import sys
 import zipfile
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -58,6 +59,82 @@ DEFAULTS = {
     "cache_path": "",
     "user_prompt": "",
 }
+
+
+@dataclass
+class MaskMappings:
+    math: dict[int, str] = field(default_factory=dict)
+    code: dict[int, str] = field(default_factory=dict)
+    table: dict[int, str] = field(default_factory=dict)
+    img: dict[int, str] = field(default_factory=dict)
+    img_groups: dict[int, int] = field(default_factory=dict)
+
+    def __bool__(self) -> bool:
+        return bool(self.math or self.code or self.table or self.img)
+
+
+def apply_masks(source: Path, folder: Path, stem: str, cfg: dict) -> tuple[Path, MaskMappings]:
+    """Run the configured math, code, table and image maskers in order."""
+    mappings = MaskMappings()
+    stages = [
+        ("math", "masked", "<math>", mask_math_mod.mask_epub),
+        ("code", "masked-code", "<pre>/<code>", mask_code_mod.mask_epub),
+        ("table", "masked-table", "<table>", mask_table_mod.mask_epub),
+    ]
+    for name, suffix, tags, mask_epub in stages:
+        if not cfg.get(f"mask_{name}", DEFAULTS[f"mask_{name}"]):
+            continue
+        folder.mkdir(parents=True, exist_ok=True)
+        dest = folder / f"{stem}.{suffix}.epub"
+        mapping, count = mask_epub(source, dest)
+        print(f"{name}: masked {count} {tags} element(s) before translation")
+        if count:
+            setattr(mappings, name, mapping)
+            source = dest
+    if cfg.get("mask_img", DEFAULTS["mask_img"]):
+        folder.mkdir(parents=True, exist_ok=True)
+        dest = folder / f"{stem}.masked-img.epub"
+        mappings.img, mappings.img_groups = mask_img_mod.mask_epub(source, dest)
+        print(f"img: masked {len(mappings.img)} inline <img> element(s) "
+              f"in {len(set(mappings.img_groups.values()))} block(s) before translation")
+        if mappings.img:
+            source = dest
+    return source, mappings
+
+
+def restore_masks(source: Path, output: Path, folder: Path, stem: str,
+                  mappings: MaskMappings, *, audit_images: bool = True) -> None:
+    """Restore in reverse order so placeholders nested in other masks reappear."""
+    if not mappings:
+        if source.resolve() != output.resolve():
+            shutil.copyfile(source, output)
+        return
+
+    stages = []
+    if mappings.table:
+        stages.append(("table", mask_table_mod.restore_epub, mappings.table))
+    if mappings.code:
+        stages.append(("code", mask_code_mod.restore_epub, mappings.code))
+    if mappings.math:
+        stages.append(("math", mask_math_mod.restore_epub, mappings.math))
+    if mappings.img:
+        dest = folder / f"{stem}.restored-img.epub" if stages else output
+        groups = mappings.img_groups if audit_images else {}
+        report = mask_img_mod.restore_epub(source, dest, mappings.img, groups)
+        if audit_images:
+            for line in report.lines():
+                print(line)
+        else:
+            print(f"img: restored {report.restored} occurrence(s) of {report.masked} element(s)")
+        source = dest
+
+    for index, (name, restore_epub, mapping) in enumerate(stages):
+        dest = output if index == len(stages) - 1 else folder / f"{stem}.restored-{name}.epub"
+        count = restore_epub(source, dest, mapping)
+        print(f"{name}: restored {count} occurrence(s) of {len(mapping)} element(s)")
+        if count < len(mapping):
+            print(f"  WARNING: {len(mapping) - count} {name} placeholder(s) never came back")
+        source = dest
 
 
 def load_config(path: Path) -> dict:
@@ -316,89 +393,10 @@ def main() -> None:
         Path(cache_path).mkdir(parents=True, exist_ok=True)
         translate_source = trim_spine(source, exclude_ids, trimmed)
 
-    # 2b. MASK math, then code, then tables. All three replace content the LLM
-    #     must never see with inert placeholders, and all three put the ORIGINAL
-    #     bytes back after translation (step 4).
-    #       math  - epub_translator LaTeX-ifies <math> via mathml2latex: inline
-    #               math comes back as unrenderable <m:math> and display math /
-    #               matrices leak as literal `$$...$$` text.
-    #       code  - "please don't translate code" in the prompt is not a
-    #               guarantee; a single chapter here has 1366 inline <code>
-    #               elements, and one slip renames an identifier in the Chinese
-    #               text or collapses the inline markup.
-    #       table - table/tr/td/th are NOT in the translator's inline-tag set, so
-    #               every cell is its own block and append-block appends a
-    #               translated cell after each original one: a 3-column header
-    #               comes back with 6 cells, the layout collapses in the reader,
-    #               and numeric / identifier columns are "translated" for nothing.
-    #               A table is therefore kept entirely in the source language;
-    #               its caption (`Table 3-1. …`) lives OUTSIDE the <table> and is
-    #               still translated like any other block.
-    #     ORDER: mask math -> code -> table (-> img, below); restore in the REVERSE order
-    #     (LIFO, see step 4). The three placeholder alphabets are mutually inert
-    #     (a MATHPLACEHOLDER/CODEPLACEHOLDER sentinel contains no markup at all,
-    #     an empty <pre data-codemask>/<table data-tablemask> contains no <math>),
-    #     so masking could run in any order; but whichever masker runs LAST
-    #     captures the earlier ones' placeholders inside its own mapping (a
-    #     <math> inside a <pre> is already a math sentinel when the <pre> is
-    #     captured; a <pre> inside a table cell is already a code placeholder
-    #     when the <table> is captured), and those placeholders only return to
-    #     the document when that mapping is restored — so the last masker must be
-    #     the first restorer.
-    #     Set `mask_math: false` / `mask_code: false` / `mask_table: false` in
-    #     the config to skip any of them.
-    math_mapping: dict[int, str] = {}
-    code_mapping: dict[int, str] = {}
-    table_mapping: dict[int, str] = {}
-    if cfg.get("mask_math", True):
-        Path(cache_path).mkdir(parents=True, exist_ok=True)
-        masked = Path(cache_path) / f"{source.stem}.masked.epub"
-        math_mapping, n_masked = mask_math_mod.mask_epub(translate_source, masked)
-        print(f"math: masked {n_masked} <math> element(s) before translation")
-        if n_masked:
-            translate_source = masked
-        else:
-            math_mapping = {}
-    if cfg.get("mask_code", True):
-        Path(cache_path).mkdir(parents=True, exist_ok=True)
-        masked = Path(cache_path) / f"{source.stem}.masked-code.epub"
-        code_mapping, n_masked = mask_code_mod.mask_epub(translate_source, masked)
-        print(f"code: masked {n_masked} <pre>/<code> element(s) before translation")
-        if n_masked:
-            translate_source = masked
-        else:
-            code_mapping = {}
-    if cfg.get("mask_table", True):
-        Path(cache_path).mkdir(parents=True, exist_ok=True)
-        masked = Path(cache_path) / f"{source.stem}.masked-table.epub"
-        table_mapping, n_masked = mask_table_mod.mask_epub(translate_source, masked)
-        print(f"table: masked {n_masked} <table> element(s) before translation")
-        if n_masked:
-            translate_source = masked
-        else:
-            table_mapping = {}
-    #     img   - runs LAST. epub_translator rebuilds the translated copy of a
-    #             block from its text segments and drops every text-less <img>,
-    #             so inline formula images vanish from the translation. Inline
-    #             images become IMGPLACEHOLDERnnnnnX text sentinels that travel
-    #             with the sentence; display images (alone in their block) are
-    #             left alone. Last so that images inside tables are already
-    #             hidden in a table placeholder; restored FIRST (LIFO).
-    img_mapping: dict[int, str] = {}
-    img_groups: dict[int, int] = {}
-    if cfg.get("mask_img", True):
-        Path(cache_path).mkdir(parents=True, exist_ok=True)
-        masked = Path(cache_path) / f"{source.stem}.masked-img.epub"
-        img_mapping, img_groups = mask_img_mod.mask_epub(translate_source, masked)
-        print(f"img: masked {len(img_mapping)} inline <img> element(s) "
-              f"in {len(set(img_groups.values()))} block(s) before translation")
-        if img_mapping:
-            translate_source = masked
-
-    # translate into a temp file when anything has to be restored into `output`
-    translate_target = output
-    if math_mapping or code_mapping or table_mapping or img_mapping:
-        translate_target = Path(cache_path) / f"{source.stem}.translated.epub"
+    # 2b. Mask math, code, tables and images before the translator sees the EPUB.
+    cache_folder = Path(cache_path)
+    translate_source, mappings = apply_masks(translate_source, cache_folder, source.stem, cfg)
+    translate_target = cache_folder / f"{source.stem}.translated.epub" if mappings else output
 
     # 3. translate with a live progress bar
     import os
@@ -427,43 +425,8 @@ def main() -> None:
     bar.update(max(0.0, 100 - last))
     bar.close()
 
-    # 4. RESTORE, in the reverse order of masking (img first, then table, then code, then
-    #    math — see step 2b). Restoring a table puts back markup that may still
-    #    hold code and math placeholders, and restoring a <pre> puts back markup
-    #    that may still hold math sentinels; going the other way round would
-    #    write those inner placeholders into the finished book verbatim.
-    #    Every placeholder is put back at EVERY occurrence: append-block keeps
-    #    the source block and appends its translation, so an inline placeholder
-    #    shows up at least twice and restoring only the first would lose the
-    #    code/formula from the translated half of the book.
-    current = translate_target
-    if img_mapping:
-        stages_left = bool(table_mapping or code_mapping or math_mapping)
-        dest = Path(cache_path) / f"{source.stem}.restored-img.epub" if stages_left else output
-        img_report = mask_img_mod.restore_epub(current, dest, img_mapping, img_groups)
-        for line in img_report.lines():
-            print(line)
-        current = dest
-
-    stages = []
-    if table_mapping:
-        stages.append(("table", mask_table_mod.restore_epub, table_mapping))
-    if code_mapping:
-        stages.append(("code", mask_code_mod.restore_epub, code_mapping))
-    if math_mapping:
-        stages.append(("math", mask_math_mod.restore_epub, math_mapping))
-
-    for i, (name, restore_epub, mapping) in enumerate(stages):
-        is_last = i == len(stages) - 1
-        dest = output if is_last else Path(cache_path) / f"{source.stem}.restored-{name}.epub"
-        restored = restore_epub(current, dest, mapping)
-        print(f"{name}: restored {restored} occurrence(s) of {len(mapping)} element(s)")
-        # Every masked element must come back at least once; fewer occurrences
-        # than elements means the translator dropped a placeholder and that
-        # formula/listing is missing from the book.
-        if restored < len(mapping):
-            print(f"  WARNING: {len(mapping) - restored} {name} placeholder(s) never came back")
-        current = dest
+    # 4. Restore every occurrence, including those in appended translations.
+    restore_masks(translate_target, output, cache_folder, source.stem, mappings)
 
     # 4b. A block whose "translation" is itself (abbreviation column, bare
     #     symbol) was appended verbatim and reads as "1D 1D"; drop the copy.
