@@ -74,7 +74,47 @@ class MaskMappings:
 
 
 def apply_masks(source: Path, folder: Path, stem: str, cfg: dict) -> tuple[Path, MaskMappings]:
-    """Run the configured math, code, table and image maskers in order."""
+    """Run the configured math, code, table and image maskers in order.
+
+    MASK math, then code, then tables. All three replace content the LLM
+    must never see with inert placeholders, and all three put the ORIGINAL
+    bytes back after translation (step 4).
+      math  - epub_translator LaTeX-ifies <math> via mathml2latex: inline
+              math comes back as unrenderable <m:math> and display math /
+              matrices leak as literal `$$...$$` text.
+      code  - "please don't translate code" in the prompt is not a
+              guarantee; a single chapter here has 1366 inline <code>
+              elements, and one slip renames an identifier in the Chinese
+              text or collapses the inline markup.
+      table - table/tr/td/th are NOT in the translator's inline-tag set, so
+              every cell is its own block and append-block appends a
+              translated cell after each original one: a 3-column header
+              comes back with 6 cells, the layout collapses in the reader,
+              and numeric / identifier columns are "translated" for nothing.
+              A table is therefore kept entirely in the source language;
+              its caption (`Table 3-1. …`) lives OUTSIDE the <table> and is
+              still translated like any other block.
+    ORDER: mask math -> code -> table (-> img, below); restore in the REVERSE order
+    (LIFO, see step 4). The three placeholder alphabets are mutually inert
+    (a MATHPLACEHOLDER/CODEPLACEHOLDER sentinel contains no markup at all,
+    an empty <pre data-codemask>/<table data-tablemask> contains no <math>),
+    so masking could run in any order; but whichever masker runs LAST
+    captures the earlier ones' placeholders inside its own mapping (a
+    <math> inside a <pre> is already a math sentinel when the <pre> is
+    captured; a <pre> inside a table cell is already a code placeholder
+    when the <table> is captured), and those placeholders only return to
+    the document when that mapping is restored — so the last masker must be
+    the first restorer.
+    Set `mask_math: false` / `mask_code: false` / `mask_table: false` in
+    the config to skip any of them.
+    img   - runs LAST. epub_translator rebuilds the translated copy of a
+            block from its text segments and drops every text-less <img>,
+            so inline formula images vanish from the translation. Inline
+            images become IMGPLACEHOLDERnnnnnX text sentinels that travel
+            with the sentence; display images (alone in their block) are
+            left alone. Last so that images inside tables are already
+            hidden in a table placeholder; restored FIRST (LIFO).
+    """
     mappings = MaskMappings()
     stages = [
         ("math", "masked", "<math>", mask_math_mod.mask_epub),
@@ -104,7 +144,16 @@ def apply_masks(source: Path, folder: Path, stem: str, cfg: dict) -> tuple[Path,
 
 def restore_masks(source: Path, output: Path, folder: Path, stem: str,
                   mappings: MaskMappings, *, audit_images: bool = True) -> None:
-    """Restore in reverse order so placeholders nested in other masks reappear."""
+    """RESTORE, in the reverse order of masking (img first, then table, then code, then
+    math — see step 2b). Restoring a table puts back markup that may still
+    hold code and math placeholders, and restoring a <pre> puts back markup
+    that may still hold math sentinels; going the other way round would
+    write those inner placeholders into the finished book verbatim.
+    Every placeholder is put back at EVERY occurrence: append-block keeps
+    the source block and appends its translation, so an inline placeholder
+    shows up at least twice and restoring only the first would lose the
+    code/formula from the translated half of the book.
+    """
     if not mappings:
         if source.resolve() != output.resolve():
             shutil.copyfile(source, output)
