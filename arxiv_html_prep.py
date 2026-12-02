@@ -307,6 +307,36 @@ def _move_payload(source: etree._Element, target: etree._Element, *, paragraphs:
             target.append(child)
 
 
+_COLOUR_ATTRS = ("mathcolor", "mathbackground")
+_COLOUR_PROPERTIES = {"color", "background", "background-color", "--ltx-fg-color", "--ltx-bg-color"}
+
+
+def _strip_box_colours(box: etree._Element) -> None:
+    """Drop the tcolorbox's hard-coded text colours from the lifted content.
+
+    Inside the SVG, LaTeXML pins every run and formula to the box's colours
+    (black body text, white title text on the coloured title bar): on
+    2605.29713v2 that is 3026 `mathcolor="#000000"` attributes, none of which
+    occur in the ordinary body. Once the box is plain flow content those pins
+    only do harm: a reader's dark mode renders the boxed formulas black on
+    black, and the title bar that the white title was written for is gone.
+    """
+    for el in box.iter():
+        for attr in _COLOUR_ATTRS:
+            el.attrib.pop(attr, None)
+        style = el.get("style")
+        if style is None:
+            continue
+        kept = [
+            decl.strip() for decl in style.split(";")
+            if decl.strip() and decl.partition(":")[0].strip().lower() not in _COLOUR_PROPERTIES
+        ]
+        if kept:
+            el.set("style", ";".join(kept) + ";")
+        else:
+            del el.attrib["style"]
+
+
 def _unwrap_box(svg: etree._Element) -> None:
     title_objects, body_objects = map(_box_payload, _foreign_objects(svg))
     box = etree.Element("div", {"class": "ltx_box"})
@@ -325,6 +355,7 @@ def _unwrap_box(svg: etree._Element) -> None:
         if wrapper.get("id"):
             etree.SubElement(box, "span", id=wrapper.get("id"))
     _move_payload(body_objects[-1], box, paragraphs=True)
+    _strip_box_colours(box)
 
     # The live LaTeXML output gives a block-level box an inline SVG wrapper.
     # Remove the now-unnecessary span so the new div remains a flow element.

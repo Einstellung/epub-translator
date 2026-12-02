@@ -64,6 +64,10 @@ def test_prepare_fixture(tmp_path, monkeypatch, caplog):
 
     box = document.xpath("//div[@class='ltx_box']")[0]
     assert box.get("id") == "prose-box"
+    # The tcolorbox's pinned colours are dropped; other declarations stay.
+    assert not box.xpath(".//*[@mathcolor or @mathbackground]")
+    assert not [s for s in box.xpath(".//@style") if "color" in s]
+    assert box.xpath(".//p[@id='box-paragraph']/@style") == ["width:50%;"]
     assert box.getparent().tag == "div"
     assert not box.xpath("./p[@class='ltx_box_title']//p | ./p[@class='ltx_box_title']//div")
     assert box.xpath("./p[@class='ltx_box_title']/strong//em/text()") == ["Why"]

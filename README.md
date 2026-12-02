@@ -309,8 +309,16 @@ unwraps LaTeXML's SVG-backed `tcolorbox` titles, paragraphs, lists and MathML
 so they reach the translator as ordinary content. A headless browser renders
 TikZ diagrams as PNGs. Their labels and formulas become part of the pixels
 and stay in the original language. Captions remain text.
-<!-- TODO(A): Add the measured box, diagram and MathML counts for 2605.29713v2
-     after running the full preparation pipeline. -->
+
+On `2605.29713v2` the 53 inline SVGs sort into 28 text boxes (the source's
+28 `tcolorbox`es, 230 formulas, all kept as MathML), 14 diagrams (its 14
+`tikzpicture`s, 113 formulas, now pixels) and 11 text-free decorations. The
+prepared HTML holds 2189 of the page's 2310 MathML elements: the 113 drawn
+into diagrams and 8 in the site's table of contents, which only repeats
+headings. The boxes' hard-coded text colours (3026 `mathcolor="#000000"`,
+plus white title text meant for a coloured title bar that no longer exists)
+are dropped, so the boxed formulas stay visible in a reader's dark mode.
+The whole conversion takes about a minute, most of it downloads.
 
 Book chapters, prefaces and appendices, or a paper's top-level (`h2`)
 sections, get separate EPUB documents. The bibliography stays in its own
