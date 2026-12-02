@@ -1,6 +1,8 @@
 ## EPUB bilingual converter
 
 This project wraps `epub-translator` with `uv` and environment-based OpenAI-compatible API settings.
+For books and papers that need conversion first, see [arXiv HTML to EPUB](#arxiv-papers-html--epub-no-ocr)
+or [PDF to EPUB](#pdf-to-epub-math-aware).
 
 ### Setup
 
@@ -274,6 +276,50 @@ it left off. Generate or inspect a glossary on its own with:
 ```bash
 uv run python glossary.py "input/My Book.epub" --min-freq 2
 ```
+
+## arXiv papers: HTML → EPUB (no OCR)
+
+Use this route when arXiv offers an HTML version of the paper or book. arXiv
+generates that HTML from the authors' TeX with LaTeXML, so the converter starts
+with structured text and MathML. It skips OCR and runs without a local TeX
+build. For a PDF with no HTML version, use the [PDF converter](#pdf-to-epub-math-aware).
+
+With `pandoc` on PATH, convert the pinned revision of *The Little Book of
+Generative AI Foundations*, then pass the resulting EPUB into the translator.
+
+```bash
+uv run python arxiv_html_to_epub.py 2605.29713v2      # -> input/2605.29713v2.epub
+uv run python translate_book.py configs/genai-foundations-2605.29713.yaml
+```
+
+For another paper, set `source` in its config under `configs/` to the new EPUB.
+
+The converter accepts an arXiv ID, an arXiv abstract, HTML or PDF URL, or a
+local `.html` file. It uses the HTML edition even when given a PDF URL. A local
+file's relative assets are resolved alongside it. By default the EPUB goes in
+`input/` and takes its name from the ID (including the version when supplied)
+or the local file stem. Use `-o` to set a different output path, `--work-dir`
+to place the run's working directory under a specific parent, and
+`--keep-work` to retain the intermediate files.
+
+Direct Pandoc conversion of arXiv `2605.29713v2` dropped 53 inline SVGs,
+taking 343 formulas and boxed prose with them. The preparation step removes
+the arXiv page chrome, copies linked illustrations into local assets, and
+unwraps LaTeXML's SVG-backed `tcolorbox` titles, paragraphs, lists and MathML
+so they reach the translator as ordinary content. A headless browser renders
+TikZ diagrams as PNGs. Their labels and formulas become part of the pixels
+and stay in the original language. Captions remain text.
+<!-- TODO(A): Add the measured box, diagram and MathML counts for 2605.29713v2
+     after running the full preparation pipeline. -->
+
+Book chapters, prefaces and appendices, or a paper's top-level (`h2`)
+sections, get separate EPUB documents. The bibliography stays in its own
+spine entry with idref `references`, which the example YAML excludes from
+translation. The converter carries the source MathML through Pandoc's layout
+pass so matrices, alignment and equation anchors survive. It strips
+annotations that can cause readers to show formulas twice and checks that
+the EPUB contains the same number of MathML elements as the prepared HTML.
+Formulas already rasterized into diagrams are outside this count.
 
 ## PDF to EPUB (math-aware)
 

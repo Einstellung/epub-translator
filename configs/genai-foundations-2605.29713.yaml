@@ -1,0 +1,19 @@
+# arXiv 2605.29713v2, The Little Book of Generative AI Foundations.
+# Build the source with uv run python arxiv_html_to_epub.py 2605.29713v2
+# Translate with uv run python translate_book.py configs/genai-foundations-2605.29713.yaml
+source: "input/2605.29713v2.epub"
+output: "output/genai-foundations-2605.29713.zh-bilingual.epub"
+language: zh
+submit: append-block
+concurrency: 16
+max_group_tokens: 2600
+glossary:
+  enabled: true
+  auto_generate: true
+  min_freq: 2
+exclude_spine_ids: [references]   # keep the bibliography in English
+cache_path: ""
+user_prompt: |
+  This is a mathematics primer on generative AI. Translate into natural Simplified Chinese for readers who are machine learning engineers.
+  Use consistent established Chinese terminology for mathematical concepts. On first use, give the Chinese term with the English in parentheses, then use the Chinese. Keep standard abbreviations, model names and identifiers in English.
+  Preserve mathematical notation, variables, equations, code, citation labels and figure numbers. Keep the logical steps and qualifications in proofs and derivations. Split long sentences where it helps readability.
